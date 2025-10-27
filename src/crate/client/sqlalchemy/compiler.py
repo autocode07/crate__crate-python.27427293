@@ -428,7 +428,7 @@ class CrateCompiler(compiler.SQLCompiler):
 
         for c, expr, value in crud_params:
             key = c._compiler_dispatch(self, include_table=include_table)
-            clause = key + ' = ' + value
+            clause = key + value
             set_clauses.append(clause)
 
         for k, v in compile_state._dict_parameters.items():
