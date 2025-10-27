@@ -111,29 +111,42 @@ class CrateDDLCompiler(compiler.DDLCompiler):
         return colspec
 
     def post_create_table(self, table):
-        special_options = ''
-        clustered_options = defaultdict(str)
-        table_opts = []
-
-        opts = dict(
-            (k[len(self.dialect.name) + 1:].upper(), v)
-            for k, v, in table.kwargs.items()
-            if k.startswith('%s_' % self.dialect.name)
-        )
-        for k, v in opts.items():
-            if k in self.__special_opts_tmpl:
-                special_options += self.__special_opts_tmpl[k].format(v)
-            elif k in self.__clustered_opts_tmpl:
-                clustered_options[k] = self.__clustered_opts_tmpl[k].format(v)
-            else:
-                table_opts.append('{0} = {1}'.format(k, v))
-        if clustered_options:
-            special_options += string.Formatter().vformat(
-                self.__clustered_opt_tmpl, (), clustered_options)
-        if table_opts:
-            return special_options + ' WITH ({0})'.format(
-                ', '.join(sorted(table_opts)))
-        return special_options
+        """TODO: Implement this function"""
+        post_clauses = []
+    
+        # Get table dialect options
+        opts = table.dialect_options.get('crate', {})
+    
+        # Handle special options like PARTITIONED BY
+        for opt_name, template in self.__special_opts_tmpl.items():
+            if opt_name in opts:
+                value = opts[opt_name]
+                if isinstance(value, (list, tuple)):
+                    formatted_value = ', '.join(str(v) for v in value)
+                else:
+                    formatted_value = str(value)
+                post_clauses.append(template.format(formatted_value))
+    
+        # Handle clustered options
+        clustered_parts = {}
+        for opt_name in self.__clustered_opts_tmpl.keys():
+            if opt_name in opts:
+                value = opts[opt_name]
+                if isinstance(value, (list, tuple)):
+                    formatted_value = ', '.join(str(v) for v in value)
+                else:
+                    formatted_value = str(value)
+                clustered_parts[opt_name] = self.__clustered_opts_tmpl[opt_name].format(formatted_value)
+    
+        # If we have clustered options, format them using the clustered template
+        if clustered_parts:
+            clustered_clause = self.__clustered_opt_tmpl.format(
+                CLUSTERED_BY=clustered_parts.get('CLUSTERED_BY', ''),
+                NUMBER_OF_SHARDS=clustered_parts.get('NUMBER_OF_SHARDS', '')
+            )
+            post_clauses.append(clustered_clause)
+    
+        return ' '.join(post_clauses)
 
 
 class CrateTypeCompiler(compiler.GenericTypeCompiler):
