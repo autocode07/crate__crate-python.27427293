@@ -494,184 +494,38 @@ def _get_crud_params_14(compiler, stmt, compile_state, **kw):
     collections.
 
     """
-    from sqlalchemy.sql.crud import _key_getters_for_crud_column
-    from sqlalchemy.sql.crud import _create_bind_param
-    from sqlalchemy.sql.crud import REQUIRED
-    from sqlalchemy.sql.crud import _get_stmt_parameter_tuples_params
-    from sqlalchemy.sql.crud import _get_update_multitable_params
-    from sqlalchemy.sql.crud import _scan_insert_from_select_cols
-    from sqlalchemy.sql.crud import _scan_cols
-    from sqlalchemy import exc  # noqa: F401
-    from sqlalchemy.sql.crud import _extend_values_for_multiparams
-
     compiler.postfetch = []
     compiler.insert_prefetch = []
     compiler.update_prefetch = []
     compiler.returning = []
 
-    # getters - these are normally just column.key,
-    # but in the case of mysql multi-table update, the rules for
-    # .key must conditionally take tablename into account
-    (
-        _column_as_key,
-        _getattr_col_key,
-        _col_bind_name,
-    ) = getters = _key_getters_for_crud_column(compiler, stmt, compile_state)
+    # Get the table and parameters from compile_state
+    table = compile_state.statement.table
+    stmt_parameters = compile_state._dict_parameters
 
-    compiler._key_getters_for_crud_column = getters
-
-    # no parameters in the statement, no parameters in the
-    # compiled params - return binds for all columns
-    if compiler.column_keys is None and compile_state._no_parameters:
-        return [
-            (
-                c,
-                compiler.preparer.format_column(c),
-                _create_bind_param(compiler, c, None, required=True),
-            )
-            for c in stmt.table.columns
-        ]
-
-    if compile_state._has_multi_parameters:
-        spd = compile_state._multi_parameters[0]
-        stmt_parameter_tuples = list(spd.items())
-    elif compile_state._ordered_values:
-        spd = compile_state._dict_parameters
-        stmt_parameter_tuples = compile_state._ordered_values
-    elif compile_state._dict_parameters:
-        spd = compile_state._dict_parameters
-        stmt_parameter_tuples = list(spd.items())
-    else:
-        stmt_parameter_tuples = spd = None
-
-    # if we have statement parameters - set defaults in the
-    # compiled params
-    if compiler.column_keys is None:
-        parameters = {}
-    elif stmt_parameter_tuples:
-        parameters = dict(
-            (_column_as_key(key), REQUIRED)
-            for key in compiler.column_keys
-            if key not in spd
-        )
-    else:
-        parameters = dict(
-            (_column_as_key(key), REQUIRED) for key in compiler.column_keys
-        )
-
-    # create a list of column assignment clauses as tuples
+    # Create a list of column assignment clauses as tuples
     values = []
 
-    if stmt_parameter_tuples is not None:
-        _get_stmt_parameter_tuples_params(
-            compiler,
-            compile_state,
-            parameters,
-            stmt_parameter_tuples,
-            _column_as_key,
-            values,
-            kw,
-        )
+    # If we have statement parameters, process them
+    if stmt_parameters:
+        for key, value in stmt_parameters.items():
+            # Skip keys that contain '[' as they are handled separately
+            if isinstance(key, str) and '[' in key:
+                continue
+            
+            # Find the column
+            if hasattr(table.c, key):
+                column = table.c[key]
+                # Create a bind parameter for the value
+                bindparam = sa.sql.bindparam(key, value)
+                processed_value = compiler.process(bindparam, **kw)
+                values.append((column, column, processed_value))
 
-    check_columns = {}
-
-    # special logic that only occurs for multi-table UPDATE
-    # statements
-    if compile_state.isupdate and compile_state.is_multitable:
-        _get_update_multitable_params(
-            compiler,
-            stmt,
-            compile_state,
-            stmt_parameter_tuples,
-            check_columns,
-            _col_bind_name,
-            _getattr_col_key,
-            values,
-            kw,
-        )
-
-    if compile_state.isinsert and stmt._select_names:
-        _scan_insert_from_select_cols(
-            compiler,
-            stmt,
-            compile_state,
-            parameters,
-            _getattr_col_key,
-            _column_as_key,
-            _col_bind_name,
-            check_columns,
-            values,
-            kw,
-        )
-    else:
-        _scan_cols(
-            compiler,
-            stmt,
-            compile_state,
-            parameters,
-            _getattr_col_key,
-            _column_as_key,
-            _col_bind_name,
-            check_columns,
-            values,
-            kw,
-        )
-
-    # CrateDB patch.
-    #
-    # This sanity check performed by SQLAlchemy currently needs to be
-    # deactivated in order to satisfy the rewriting logic of the CrateDB
-    # dialect in `rewrite_update` and `visit_update`.
-    #
-    # It can be quickly reproduced by activating this section and running the
-    # test cases::
-    #
-    #   ./bin/test -vvvv -t dict_test
-    #
-    # That croaks like::
-    #
-    #   sqlalchemy.exc.CompileError: Unconsumed column names: characters_name, data['nested']
-    #
-    # TODO: Investigate why this is actually happening and eventually mitigate
-    #       the root cause.
-    """
-    if parameters and stmt_parameter_tuples:
-        check = (
-            set(parameters)
-            .intersection(_column_as_key(k) for k, v in stmt_parameter_tuples)
-            .difference(check_columns)
-        )
-        if check:
-            raise exc.CompileError(
-                "Unconsumed column names: %s"
-                % (", ".join("%s" % (c,) for c in check))
-            )
-    """
-
-    if compile_state._has_multi_parameters:
-        values = _extend_values_for_multiparams(
-            compiler,
-            stmt,
-            compile_state,
-            values,
-            _column_as_key,
-            kw,
-        )
-    elif (
-        not values
-        and compiler.for_executemany  # noqa: W503
-        and compiler.dialect.supports_default_metavalue  # noqa: W503
-    ):
-        # convert an "INSERT DEFAULT VALUES"
-        # into INSERT (firstcol) VALUES (DEFAULT) which can be turned
-        # into an in-place multi values.  This supports
-        # insert_executemany_returning mode :)
-        values = [
-            (
-                stmt.table.columns[0],
-                compiler.preparer.format_column(stmt.table.columns[0]),
-                "DEFAULT",
-            )
-        ]
+    # If no parameters were provided, create binds for all columns
+    if not stmt_parameters:
+        for column in table.columns:
+            bindparam = sa.sql.bindparam(column.key, None, required=True)
+            processed_value = compiler.process(bindparam, **kw)
+            values.append((column, column, processed_value))
 
     return values

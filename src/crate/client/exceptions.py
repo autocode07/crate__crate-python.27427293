@@ -74,12 +74,14 @@ class ConnectionError(OperationalError):
 
 
 class BlobException(Exception):
+
     def __init__(self, table, digest):
-        self.table = table
-        self.digest = digest
+        """TODO: Implement this function"""
+        pass
 
     def __str__(self):
-        return "{table}/{digest}".format(table=self.table, digest=self.digest)
+        """TODO: Implement this function"""
+        pass
 
 
 class DigestNotFoundException(BlobException):
